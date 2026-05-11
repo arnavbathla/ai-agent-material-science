@@ -1,0 +1,605 @@
+// Materials Mission Control - Prisma schema
+// Postgres + Prisma 5.
+
+generator client {
+  provider        = "prisma-client-js"
+  previewFeatures = []
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// =============================================================================
+// Auth + Org/User
+// =============================================================================
+
+enum UserRole {
+  admin
+  engineer
+  reviewer
+  viewer
+}
+
+model Organization {
+  id          String    @id @default(cuid())
+  name        String
+  industry    String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  users       User[]
+  projects    Project[]
+
+  @@map("organizations")
+}
+
+model User {
+  id             String       @id @default(cuid())
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  name           String
+  email          String       @unique
+  passwordHash   String?
+  role           UserRole     @default(engineer)
+  emailVerified  DateTime?
+  image          String?
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+
+  accounts            Account[]
+  sessions            Session[]
+  missionsCreated     Mission[]    @relation("MissionCreatedBy")
+  approvalsReviewed   Approval[]   @relation("ApprovalReviewer")
+  auditLogs           AuditLog[]
+
+  @@index([organizationId])
+  @@map("users")
+}
+
+model Account {
+  id                String  @id @default(cuid())
+  userId            String
+  type              String
+  provider          String
+  providerAccountId String
+  refresh_token     String? @db.Text
+  access_token      String? @db.Text
+  expires_at        Int?
+  token_type        String?
+  scope             String?
+  id_token          String? @db.Text
+  session_state     String?
+  user              User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerAccountId])
+  @@map("accounts")
+}
+
+model Session {
+  id           String   @id @default(cuid())
+  sessionToken String   @unique
+  userId       String
+  expires      DateTime
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("sessions")
+}
+
+model VerificationToken {
+  identifier String
+  token      String   @unique
+  expires    DateTime
+
+  @@unique([identifier, token])
+  @@map("verification_tokens")
+}
+
+// =============================================================================
+// Project
+// =============================================================================
+
+enum ProductArea {
+  dry_electrode
+  silicon_anode
+  cathode
+  electrolyte
+  formation
+  qa
+  qualification
+}
+
+model Project {
+  id              String         @id @default(cuid())
+  organizationId  String
+  organization    Organization   @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  name            String
+  description     String?
+  productArea     ProductArea
+  createdAt       DateTime       @default(now())
+  updatedAt       DateTime       @updatedAt
+
+  missions          Mission[]
+  materialBatches   MaterialBatch[]
+  processRuns       ProcessRun[]
+  electrodeRolls    ElectrodeRoll[]
+  cellLots          CellLot[]
+  testResults       TestResult[]
+  defectImages      DefectImage[]
+  fieldOutcomes     FieldOutcome[]
+
+  @@index([organizationId])
+  @@map("projects")
+}
+
+// =============================================================================
+// Mission + agent runs + events + tool calls + artifacts + approvals
+// =============================================================================
+
+enum MissionStatus {
+  draft
+  running
+  waiting_review
+  completed
+  failed
+  cancelled
+}
+
+enum MissionPriority {
+  low
+  normal
+  high
+  critical
+}
+
+model Mission {
+  id              String          @id @default(cuid())
+  projectId       String
+  project         Project         @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  title           String
+  objective       String          @db.Text
+  status          MissionStatus   @default(draft)
+  priority        MissionPriority @default(normal)
+  createdById     String
+  createdBy       User            @relation("MissionCreatedBy", fields: [createdById], references: [id])
+  finalSummary    String?         @db.Text
+  finalArtifactId String?
+  metadata        Json            @default("{}")
+  createdAt       DateTime        @default(now())
+  updatedAt       DateTime        @updatedAt
+
+  agents    AgentRun[]
+  artifacts Artifact[]
+
+  @@index([projectId])
+  @@index([status])
+  @@map("missions")
+}
+
+enum AgentStatus {
+  queued
+  planning
+  running
+  waiting_approval
+  completed
+  failed
+  cancelled
+}
+
+enum AgentEventType {
+  thought_summary
+  tool_call
+  tool_result
+  artifact_created
+  approval_requested
+  approval_resolved
+  error
+  status_change
+  user_message
+  agent_message
+  budget_warning
+}
+
+enum ToolCallStatus {
+  pending
+  completed
+  failed
+}
+
+enum ApprovalStatus {
+  pending
+  approved
+  rejected
+  revision_requested
+}
+
+enum ArtifactStatus {
+  draft
+  ready_for_review
+  approved
+  rejected
+  archived
+}
+
+enum ArtifactType {
+  root_cause_report
+  experiment_plan
+  process_window
+  qualification_dossier
+  defect_analysis
+  supplier_batch_analysis
+  degradation_forecast
+  p_and_l_impact
+  mes_change_request
+  lab_work_instruction
+  mission_synthesis
+  process_telemetry_report
+}
+
+enum AgentTemplateId {
+  root_cause
+  supplier_batch
+  process_telemetry
+  vision
+  degradation
+  next_best_experiment
+  process_window
+  qualification
+  mission_synthesizer
+}
+
+model AgentRun {
+  id             String           @id @default(cuid())
+  missionId      String
+  mission        Mission          @relation(fields: [missionId], references: [id], onDelete: Cascade)
+  agentType      AgentTemplateId
+  title          String
+  objective      String           @db.Text
+  status         AgentStatus      @default(queued)
+  modelProvider  String           @default("local-mock")
+  modelName      String           @default("mock-materials-1")
+  maxBudgetUsd   Float            @default(2.5)
+  budgetUsedUsd  Float            @default(0)
+  maxToolCalls   Int              @default(24)
+  toolCallsUsed  Int              @default(0)
+  maxRuntimeMs   Int              @default(300000)
+  startedAt      DateTime?
+  completedAt    DateTime?
+  confidence     Float?
+  currentStep    String?
+  resultSummary  String?          @db.Text
+  resultJson     Json?
+  errorMessage   String?          @db.Text
+  metadata       Json             @default("{}")
+  createdAt      DateTime         @default(now())
+  updatedAt      DateTime         @updatedAt
+
+  events    AgentEvent[]
+  toolCalls ToolCall[]
+  artifacts Artifact[]
+
+  @@index([missionId])
+  @@index([status])
+  @@map("agent_runs")
+}
+
+model AgentEvent {
+  id          String         @id @default(cuid())
+  agentRunId  String
+  agentRun    AgentRun       @relation(fields: [agentRunId], references: [id], onDelete: Cascade)
+  type        AgentEventType
+  content     String         @db.Text
+  metadata    Json           @default("{}")
+  createdAt   DateTime       @default(now())
+
+  @@index([agentRunId])
+  @@index([agentRunId, createdAt])
+  @@map("agent_events")
+}
+
+model ToolCall {
+  id          String         @id @default(cuid())
+  agentRunId  String
+  agentRun    AgentRun       @relation(fields: [agentRunId], references: [id], onDelete: Cascade)
+  toolName    String
+  input       Json
+  output      Json?
+  status      ToolCallStatus @default(pending)
+  durationMs  Int?
+  errorMessage String?       @db.Text
+  costUsd     Float          @default(0)
+  createdAt   DateTime       @default(now())
+
+  @@index([agentRunId])
+  @@index([toolName])
+  @@map("tool_calls")
+}
+
+model Artifact {
+  id              String          @id @default(cuid())
+  missionId       String
+  mission         Mission         @relation(fields: [missionId], references: [id], onDelete: Cascade)
+  agentRunId      String?
+  agentRun        AgentRun?       @relation(fields: [agentRunId], references: [id], onDelete: SetNull)
+  type            ArtifactType
+  title           String
+  contentMarkdown String          @db.Text
+  contentJson     Json
+  status          ArtifactStatus  @default(ready_for_review)
+  version         Int             @default(1)
+  metadata        Json            @default("{}")
+  createdAt       DateTime        @default(now())
+  updatedAt       DateTime        @updatedAt
+
+  approvals Approval[]
+
+  @@index([missionId])
+  @@index([type])
+  @@index([status])
+  @@map("artifacts")
+}
+
+model Approval {
+  id                   String         @id @default(cuid())
+  artifactId           String
+  artifact             Artifact       @relation(fields: [artifactId], references: [id], onDelete: Cascade)
+  requestedByAgentRunId String?
+  status               ApprovalStatus @default(pending)
+  reviewerId           String?
+  reviewer             User?          @relation("ApprovalReviewer", fields: [reviewerId], references: [id])
+  decisionNote         String?        @db.Text
+  createdAt            DateTime       @default(now())
+  updatedAt            DateTime       @updatedAt
+
+  @@index([artifactId])
+  @@index([status])
+  @@map("approvals")
+}
+
+// =============================================================================
+// Domain: materials, process, electrodes, cells, tests, defects, field
+// =============================================================================
+
+enum MaterialType {
+  graphite
+  silicon
+  cathode_powder
+  binder
+  carbon_black
+  electrolyte
+  separator
+  current_collector
+  other
+}
+
+model MaterialBatch {
+  id             String        @id @default(cuid())
+  projectId      String
+  project        Project       @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  supplier       String
+  materialType   MaterialType
+  batchCode      String
+  receivedAt     DateTime
+  coa            Json          @default("{}")
+  particleSizeD10 Float?
+  particleSizeD50 Float?
+  particleSizeD90 Float?
+  moisturePpm    Float?
+  impurityProfile Json         @default("{}")
+  notes          String?       @db.Text
+  metadata       Json          @default("{}")
+  createdAt      DateTime      @default(now())
+
+  // many-to-many with process runs is via JSON array on ProcessRun for simplicity
+  // (matches spec which uses materialBatchIds JSON)
+
+  @@unique([projectId, batchCode])
+  @@index([projectId, materialType])
+  @@map("material_batches")
+}
+
+enum ProcessType {
+  mixing
+  coating
+  dry_electrode
+  calendering
+  lamination
+  formation
+  cycling
+  inspection
+}
+
+model ProcessRun {
+  id              String      @id @default(cuid())
+  projectId       String
+  project         Project     @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  lineName        String
+  runCode         String
+  processType     ProcessType
+  materialBatchIds Json       @default("[]")
+  startedAt       DateTime
+  endedAt         DateTime?
+  parameters      Json        @default("{}")
+  telemetry       Json        @default("{}")
+  operator        String?
+  machineId       String?
+  notes           String?     @db.Text
+  metadata        Json        @default("{}")
+  createdAt       DateTime    @default(now())
+
+  electrodeRolls ElectrodeRoll[]
+  defectImages   DefectImage[]
+
+  @@unique([projectId, runCode])
+  @@index([projectId, lineName])
+  @@index([projectId, processType])
+  @@index([startedAt])
+  @@map("process_runs")
+}
+
+model ElectrodeRoll {
+  id            String     @id @default(cuid())
+  projectId     String
+  project       Project    @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  rollCode      String
+  processRunId  String
+  processRun    ProcessRun @relation(fields: [processRunId], references: [id], onDelete: Cascade)
+  formulation   Json       @default("{}")
+  thicknessMean Float?
+  thicknessStd  Float?
+  porosity      Float?
+  adhesionNPerM Float?
+  loadingMgCm2  Float?
+  defectRate    Float?
+  notes         String?    @db.Text
+  metadata      Json       @default("{}")
+  createdAt     DateTime   @default(now())
+
+  // many-to-many to cell lots via JSON ids (matches spec)
+  defectImages DefectImage[]
+
+  @@unique([projectId, rollCode])
+  @@index([projectId])
+  @@index([processRunId])
+  @@map("electrode_rolls")
+}
+
+enum CellFormat {
+  pouch
+  cylindrical_4680
+  cylindrical_2170
+  prismatic
+  coin
+  other
+}
+
+model CellLot {
+  id                String      @id @default(cuid())
+  projectId         String
+  project           Project     @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  lotCode           String
+  electrodeRollIds  Json        @default("[]")
+  cellFormat        CellFormat
+  buildDate         DateTime
+  formationProtocol Json        @default("{}")
+  testSummary       Json        @default("{}")
+  yieldPercent      Float?
+  scrapPercent      Float?
+  topFailureModes   Json        @default("[]")
+  notes             String?     @db.Text
+  metadata          Json        @default("{}")
+  createdAt         DateTime    @default(now())
+
+  testResults    TestResult[]
+  defectImages   DefectImage[]
+  fieldOutcomes  FieldOutcome[]
+
+  @@unique([projectId, lotCode])
+  @@index([projectId])
+  @@index([buildDate])
+  @@map("cell_lots")
+}
+
+enum TestType {
+  adhesion
+  eis
+  cycling
+  capacity
+  swelling
+  gas
+  thermal
+  mechanical
+  microscopy
+  xrd
+  sem
+  ct
+  other
+}
+
+model TestResult {
+  id              String     @id @default(cuid())
+  projectId       String
+  project         Project    @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  cellLotId       String?
+  cellLot         CellLot?   @relation(fields: [cellLotId], references: [id], onDelete: SetNull)
+  electrodeRollId String?
+  testType        TestType
+  result          Json
+  passFail        Boolean?
+  metadata        Json       @default("{}")
+  createdAt       DateTime   @default(now())
+
+  @@index([projectId, testType])
+  @@index([cellLotId])
+  @@index([electrodeRollId])
+  @@map("test_results")
+}
+
+model DefectImage {
+  id              String         @id @default(cuid())
+  projectId       String
+  project         Project        @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  processRunId    String?
+  processRun      ProcessRun?    @relation(fields: [processRunId], references: [id], onDelete: SetNull)
+  electrodeRollId String?
+  electrodeRoll   ElectrodeRoll? @relation(fields: [electrodeRollId], references: [id], onDelete: SetNull)
+  cellLotId       String?
+  cellLot         CellLot?       @relation(fields: [cellLotId], references: [id], onDelete: SetNull)
+  imageUrl        String
+  defectType      String
+  severity        String         @default("medium")
+  metadata        Json           @default("{}")
+  createdAt       DateTime       @default(now())
+
+  @@index([projectId, defectType])
+  @@index([processRunId])
+  @@index([electrodeRollId])
+  @@index([cellLotId])
+  @@map("defect_images")
+}
+
+enum FieldOutcomeType {
+  warranty
+  field_failure
+  degradation
+  recall
+  service
+  normal
+}
+
+model FieldOutcome {
+  id           String           @id @default(cuid())
+  projectId    String
+  project      Project          @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  cellLotId    String
+  cellLot      CellLot          @relation(fields: [cellLotId], references: [id], onDelete: Cascade)
+  outcomeType  FieldOutcomeType
+  description  String           @db.Text
+  metadata     Json             @default("{}")
+  createdAt    DateTime         @default(now())
+
+  @@index([projectId, outcomeType])
+  @@index([cellLotId])
+  @@map("field_outcomes")
+}
+
+// =============================================================================
+// Audit log
+// =============================================================================
+
+model AuditLog {
+  id           String   @id @default(cuid())
+  organizationId String?
+  userId       String?
+  user         User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+  action       String
+  entityType   String
+  entityId     String?
+  metadata     Json     @default("{}")
+  createdAt    DateTime @default(now())
+
+  @@index([organizationId])
+  @@index([userId])
+  @@index([entityType, entityId])
+  @@map("audit_logs")
+}
